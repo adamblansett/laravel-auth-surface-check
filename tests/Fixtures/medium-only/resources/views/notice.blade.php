@@ -1,0 +1,3 @@
+<article>
+    {!! $announcement->html !!}
+</article>
