@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace AdamBlansett\AuthSurfaceCheck\Console\Commands;
 
+use AdamBlansett\AuthSurfaceCheck\Data\AuthAuditReport;
 use AdamBlansett\AuthSurfaceCheck\Data\AuthFinding;
 use AdamBlansett\AuthSurfaceCheck\Services\AuthSurfaceAuditor;
+use AdamBlansett\AuthSurfaceCheck\Services\BaselineFilter;
+use AdamBlansett\AuthSurfaceCheck\Services\SarifFormatter;
 use Illuminate\Console\Command;
 use InvalidArgumentException;
 
@@ -22,6 +25,8 @@ final class CheckAuthSurfaceCommand extends Command
     protected $signature = 'auth:surface:check
         {--path= : Path to the Laravel application root (defaults to base_path())}
         {--json : Output the audit report as JSON}
+        {--sarif : Output the audit report as SARIF 2.1.0 JSON}
+        {--baseline= : Path to a baseline JSON file of findings to ignore}
         {--fail-on= : Fail with exit code 1 when findings meet or exceed severity (low, medium, high, critical)}';
 
     /**
@@ -31,8 +36,20 @@ final class CheckAuthSurfaceCommand extends Command
      */
     protected $description = 'Audit Laravel auth, Sanctum, session, CORS, Blade, Eloquent, and route middleware surface';
 
-    public function handle(AuthSurfaceAuditor $auditor): int
-    {
+    public function handle(
+        AuthSurfaceAuditor $auditor,
+        SarifFormatter $sarifFormatter,
+        BaselineFilter $baselineFilter,
+    ): int {
+        $asJson = (bool) $this->option('json');
+        $asSarif = (bool) $this->option('sarif');
+
+        if ($asJson && $asSarif) {
+            $this->error('Options --json and --sarif cannot be used together.');
+
+            return self::INVALID;
+        }
+
         $explicitPath = $this->option('path');
         $useExplicitPath = is_string($explicitPath) && trim($explicitPath) !== '';
         $targetPath = $useExplicitPath ? trim($explicitPath) : base_path();
@@ -61,10 +78,30 @@ final class CheckAuthSurfaceCommand extends Command
             return self::FAILURE;
         }
 
-        if ((bool) $this->option('json')) {
+        $baselineOption = $this->option('baseline');
+        $baselinePath = is_string($baselineOption) ? trim($baselineOption) : '';
+        $suppressedCount = 0;
+
+        if ($baselinePath !== '') {
+            $originalCount = count($report->findings);
+            try {
+                /** @var array<string, int|float> $weights */
+                $weights = (array) config('auth-surface-check.severity_weights', []);
+                $report = $baselineFilter->applyBaselineFile($report, $baselinePath, $weights);
+            } catch (InvalidArgumentException $e) {
+                $this->error($e->getMessage());
+
+                return self::FAILURE;
+            }
+            $suppressedCount = max(0, $originalCount - count($report->findings));
+        }
+
+        if ($asSarif) {
+            $this->line($sarifFormatter->toSarif($report));
+        } elseif ($asJson) {
             $this->line($report->toJson());
         } else {
-            $this->renderTableReport($report);
+            $this->renderTableReport($report, $suppressedCount);
         }
 
         if ($failOn !== null && $report->hasFindingsAtOrAbove($failOn)) {
@@ -91,7 +128,7 @@ final class CheckAuthSurfaceCommand extends Command
         return $runtime;
     }
 
-    private function renderTableReport(\AdamBlansett\AuthSurfaceCheck\Data\AuthAuditReport $report): void
+    private function renderTableReport(AuthAuditReport $report, int $suppressedCount = 0): void
     {
         $this->line('');
         $this->info('Laravel Auth Surface Check');
@@ -106,6 +143,9 @@ final class CheckAuthSurfaceCommand extends Command
             $report->severityCounts['medium'],
             $report->severityCounts['low'],
         ));
+        if ($suppressedCount > 0) {
+            $this->line("Baseline Suppressed: {$suppressedCount}");
+        }
 
         if ($report->isClean()) {
             $this->info('No auth surface issues detected.');

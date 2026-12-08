@@ -6,6 +6,8 @@ namespace AdamBlansett\AuthSurfaceCheck;
 
 use AdamBlansett\AuthSurfaceCheck\Console\Commands\CheckAuthSurfaceCommand;
 use AdamBlansett\AuthSurfaceCheck\Services\AuthSurfaceAuditor;
+use AdamBlansett\AuthSurfaceCheck\Services\BaselineFilter;
+use AdamBlansett\AuthSurfaceCheck\Services\SarifFormatter;
 use Illuminate\Support\ServiceProvider;
 
 /**
@@ -26,6 +28,9 @@ final class AuthSurfaceCheckServiceProvider extends ServiceProvider
 
             return new AuthSurfaceAuditor($config);
         });
+
+        $this->app->singleton(SarifFormatter::class, static fn (): SarifFormatter => new SarifFormatter());
+        $this->app->singleton(BaselineFilter::class, static fn (): BaselineFilter => new BaselineFilter());
     }
 
     public function boot(): void
